@@ -278,6 +278,11 @@ async def request(
             f"Could not reach Paperclip at {API_URL}. Is the server running? ({exc})",
         ) from exc
 
+    return _result_or_raise(method, path, response)
+
+
+def _result_or_raise(method: str, path: str, response: httpx.Response) -> Any:
+    """Return the parsed body of a successful response, or raise a PaperclipError."""
     parsed = _parse_body(response)
     if response.is_success:
         return {"ok": True} if parsed is None else parsed
@@ -296,6 +301,40 @@ async def request(
     raise PaperclipError(
         method, path, response.status_code, error, code, details, remediation, extra
     )
+
+
+async def upload(
+    path: str,
+    *,
+    filename: str,
+    content: bytes,
+    content_type: str,
+    fields: dict[str, str] | None = None,
+    timeout: float = 120,
+) -> Any:
+    """POST one file as multipart/form-data (field "file"). Raises PaperclipError on failure.
+
+    Paperclip only accepts attachments this way, so JSON-only `request` can't do it.
+    """
+    if not path.startswith("/"):
+        raise fail(f"API path must start with '/': {path}")
+    url = f"{API_URL}{path}"
+    try:
+        async with httpx.AsyncClient(timeout=timeout, transport=_transport) as client:
+            response = await client.post(
+                url,
+                headers=build_headers("POST", has_body=False),  # httpx sets the multipart type
+                files={"file": (filename, content, content_type)},
+                data=fields or None,
+            )
+    except httpx.RequestError as exc:
+        raise PaperclipError(
+            "POST",
+            path,
+            None,
+            f"Could not reach Paperclip at {API_URL}. Is the server running? ({exc})",
+        ) from exc
+    return _result_or_raise("POST", path, response)
 
 
 async def get(path: str, params: dict[str, Any] | None = None) -> Any:
