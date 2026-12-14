@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 — 2026-12-14
+
+### Added
+
+- `attach_file`: upload a file to an issue (`POST /api/companies/{companyId}/issues/{issueId}/attachments`, multipart field `file`), from base64 content or a public https link the server downloads itself. Content-type allowlist, size cap (`PAPERCLIP_MCP_ATTACHMENT_MAX_BYTES`, default 10 MiB, ceiling 100 MiB), and link safety: https on port 443 only, no credentials in the link, public addresses only (checked on every redirect, connection pinned to the checked address), at most 5 redirects. Google Drive share links are converted to their download address. Refuses issues from another company.
+- `list_attachments`: `GET /api/issues/{id}/attachments`.
+- `core.upload()`: multipart helper sharing the JSON client's error mapping.
+
 ## 0.2.0 — 2026-09-13
 
 Re-aligned with Paperclip `main` @ 2026-09-13 (package 0.3.1, release 2026.831). Audited every tool against the upstream route and zod schema sources.
