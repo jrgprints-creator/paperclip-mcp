@@ -2,7 +2,7 @@
   "$schema": "https://modelcontextprotocol.io/schemas/registry/server.json",
   "name": "paperclip-mcp",
   "description": "Operator-layer MCP server for the Paperclip AI agent orchestration platform: issues, agents, goals, projects, approvals, costs, routines, decisions and pipelines via natural language.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "license": "MIT",
   "installation": {
     "type": "pypi",

@@ -2,7 +2,7 @@
 
 MCP server for the [Paperclip](https://github.com/paperclipai/paperclip) AI agent orchestration platform, built for the **human operator**: run your company of agents from Claude Code, Claude Desktop or any MCP client.
 
-Exposes the Paperclip REST API (v0.3.x, 2026-09) as 97 [Model Context Protocol](https://modelcontextprotocol.io) tools: issues, agents, goals, projects, approvals, costs and budgets, routines, decisions, pipelines and the attention feed.
+Exposes the Paperclip REST API (v0.3.x, 2026-09) as 98 [Model Context Protocol](https://modelcontextprotocol.io) tools: issues, agents, goals, projects, approvals, costs and budgets, routines, decisions, pipelines and the attention feed.
 
 > **Official MCP server vs this one.** Paperclip ships [`@paperclipai/mcp-server`](https://www.npmjs.com/package/@paperclipai/mcp-server) (TypeScript, stdio only, ~45 `paperclipXxx` tools) aimed at *agents running inside a heartbeat*. `paperclip-mcp` is the Python, HTTP-or-stdio server for the *board operator*: it adds wake/pause/resume, hiring, budgets, cost breakdowns, routines, decisions, pipelines and the attention feed, and understands board API keys. Use the official one for agents, this one for yourself.
 
@@ -14,7 +14,7 @@ Exposes the Paperclip REST API (v0.3.x, 2026-09) as 97 [Model Context Protocol](
 |---|---|
 | **Identity & admin** | `whoami` · `get_health` · `get_company` · `list_companies` · `create_board_api_key` · `list_secret_catalog` · `api_request` (escape hatch for any `/api` endpoint) |
 | **Issues** | `list_issues` · `get_issue` · `get_heartbeat_context` · `create_issue` · `update_issue` · `delete_issue` · `checkout_issue` · `release_issue` · `list_comments` · `comment_on_issue` · `list_labels` · `list_documents` · `get_document` · `upsert_document` · `list_interactions` · `create_interaction` · `accept_interaction` · `reject_interaction` · `respond_to_interaction` · `get_issue_activity` · `get_issue_runs` · `get_issue_cost_summary` · `list_issue_approvals` |
-| **Attachments** | `attach_file` (upload a screenshot, video, PDF, spreadsheet or text file to an issue, from base64 or a public https link) · `list_attachments` |
+| **Attachments** | `attach_file` (upload a screenshot, video, PDF, spreadsheet or text file to an issue, from base64 or a public https link) · `copy_attachment` (copy a file from one issue to another, also across companies) · `list_attachments` |
 | **Agents** | `list_agents` · `get_agent` · `get_my_inbox` · `list_company_skills` · `wake_agent` · `invoke_agent_heartbeat` (legacy) · `pause_agent` · `resume_agent` · `clear_agent_error` · `terminate_agent` · `approve_agent` · `create_agent` · `create_agent_hire` · `update_agent` · `set_agent_budget` · `create_agent_api_key` · `list_agent_runs` · `get_run` · `cancel_run` · `list_live_runs` |
 | **Goals & projects** | `list_goals` · `get_goal` · `create_goal` · `update_goal` · `delete_goal` · `list_projects` · `get_project` · `create_project` · `update_project` |
 | **Approvals** | `list_approvals` · `get_approval` · `create_approval` · `approve` · `reject` · `request_approval_revision` · `resubmit_approval` · `list_approval_issues` · `list_approval_comments` · `add_approval_comment` |
@@ -55,7 +55,7 @@ PAPERCLIP_API_KEY=pcp_board_...           # board key (recommended) or agent key
 PAPERCLIP_COMPANY_ID=your_company_uuid    # from the UI URL /companies/{uuid}
 PAPERCLIP_AGENT_ID=                       # optional: default agent for checkout_issue
 PAPERCLIP_RUN_ID=                         # optional: real heartbeat run id, never invent one
-PAPERCLIP_MCP_ATTACHMENT_MAX_BYTES=        # optional: largest file attach_file accepts (default 10 MiB, max 100 MiB)
+PAPERCLIP_MCP_ATTACHMENT_MAX_BYTES=        # optional: largest file attach_file and copy_attachment accept (default 10 MiB, max 100 MiB)
 ```
 
 `PAPERCLIP_BASE_URL` (0.1.x) is still accepted as an alias of `PAPERCLIP_API_URL`.
@@ -168,6 +168,7 @@ curl -s --max-time 1 http://localhost:9011/mcp > /dev/null 2>&1 || \
   - `content_base64`: the bytes, base64 encoded (a `data:` URL also works). Fine for small files; pass large ones as a link.
 
   Allowed types: images (png, jpeg, webp, gif, heic), video (mp4, webm, mov, m4v), audio, PDF, Word/PowerPoint/OpenDocument, spreadsheets (csv, xls, xlsx, ods) and plain text, markdown or JSON. HTML, SVG, archives and executables are refused. The issue must belong to the configured company. Paperclip's own limit (`PAPERCLIP_ATTACHMENT_MAX_BYTES`, default 10 MiB) still applies on the server side.
+- **`copy_attachment`** copies an existing attachment (`attachment_id`) onto another issue (`target_issue_id`, optional `comment_id`). The company comes from the target issue, so it also works between companies the key can access. The bytes stay inside the connector. It keeps the file name, guesses the type from the name when the stored type is `application/octet-stream`, applies the same size cap, then reads the copy back and compares SHA-256. It takes only ids (no links or file paths) and never deletes or moves anything. Each call adds a new attachment.
 - **`api_request`** lets you call any `/api` route that has no dedicated tool (`{company}` in the path expands to the configured company).
 
 ---

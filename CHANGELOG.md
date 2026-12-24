@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 — 2026-12-24
+
+### Added
+
+- `copy_attachment`: copy an attachment onto another issue, also across companies (`GET /api/attachments/{id}/content`, then the multipart upload to the target issue's company). Keeps the file name, guesses the type when the stored one is generic, applies `PAPERCLIP_MCP_ATTACHMENT_MAX_BYTES`, and verifies SHA-256 by reading the copy back. Copy only: takes ids, never links or paths, and never deletes.
+
 ## 0.3.0 — 2026-12-14
 
 ### Added
