@@ -1,4 +1,5 @@
-"""Issue attachments: upload a file to an issue (from base64 or an https link) and list them.
+"""Issue attachments: upload a file to an issue (from base64 or an https link), copy one from
+another issue, and list them.
 
 Paperclip takes attachments only as a multipart file upload
 (POST /api/companies/{companyId}/issues/{issueId}/attachments, field "file"), which the
@@ -23,19 +24,22 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
 import ipaddress
 import mimetypes
 import os
 import re
 import socket
 import unicodedata
+from email.message import Message
+from email.utils import collapse_rfc2231_value
 from typing import Any
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 
 from paperclip_mcp import core
-from paperclip_mcp.core import COMPANY, fail, get, mcp
+from paperclip_mcp.core import COMPANY, PaperclipError, fail, get, mcp
 
 # ── Limits and allowlist ──────────────────────────────────────────────────────
 
@@ -330,6 +334,57 @@ async def fetch_url(url: str, limit: int) -> tuple[bytes, str, str]:
     raise fail(f"Too many redirects (more than {_MAX_REDIRECTS}).")
 
 
+# ── Paperclip source (copy_attachment) ────────────────────────────────────────
+
+_ISSUE_IDENTIFIER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*-[0-9]+$")
+
+
+def filename_from_disposition(header: str) -> str:
+    """File name from a Content-Disposition header; the encoded filename* form wins."""
+    message = Message()
+    message["Content-Disposition"] = header
+    params = message.get_params(failobj=[], header="content-disposition")
+    names = [value for key, value in params if key.lower() == "filename"]
+    encoded = [value for value in names if isinstance(value, tuple)]
+    chosen = (encoded or names or [""])[0]
+    return collapse_rfc2231_value(chosen)
+
+
+async def download_attachment(attachment_id: str, limit: int) -> tuple[bytes, str, str]:
+    """Read a stored attachment from Paperclip. Returns (content, file name, content type)."""
+    path = f"/attachments/{attachment_id}/content"
+    headers = core.build_headers("GET", has_body=False) | {"Accept": "*/*"}
+    too_large = f"Attachment {attachment_id} is larger than the {_human(limit)} limit."
+    try:
+        async with (
+            httpx.AsyncClient(
+                timeout=_FETCH_TIMEOUT, transport=core._transport, follow_redirects=False
+            ) as client,
+            client.stream("GET", f"{core.API_URL}{path}", headers=headers) as response,
+        ):
+            if not response.is_success:
+                await response.aread()
+                core._result_or_raise("GET", path, response)
+            declared = response.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > limit:
+                raise fail(too_large)
+            data = bytearray()
+            async for chunk in response.aiter_bytes():
+                data += chunk
+                if len(data) > limit:
+                    raise fail(too_large)
+            response.headers.encoding = "iso-8859-1"  # Paperclip sends é etc. as Latin-1
+            return (
+                bytes(data),
+                filename_from_disposition(response.headers.get("content-disposition", "")),
+                normalize_content_type(response.headers.get("content-type", "")),
+            )
+    except httpx.RequestError as exc:
+        raise PaperclipError(
+            "GET", path, None, f"Could not download the attachment from Paperclip ({exc})"
+        ) from exc
+
+
 # ── Tools ─────────────────────────────────────────────────────────────────────
 
 
@@ -428,6 +483,87 @@ async def attach_file(
         result.setdefault("issueIdentifier", issue.get("identifier"))
         result.setdefault("source", "url" if has_url else "base64")
     return result
+
+
+@mcp.tool(tags={"issues"})
+async def copy_attachment(attachment_id: str, target_issue_id: str, comment_id: str = "") -> Any:
+    """Copy a file already attached to one issue onto another issue, also across companies.
+
+    The connector moves the bytes itself inside Paperclip; they are never returned. The
+    original stays where it is. The file name is kept, and a generic stored type
+    (application/octet-stream) is replaced by the one the file name suggests. The copy is
+    read back and its SHA-256 compared with the original. Each call adds a new attachment,
+    so check list_attachments on the target first to avoid duplicates.
+
+    The file must be at most PAPERCLIP_MCP_ATTACHMENT_MAX_BYTES (default 10 MB, which is also
+    Paperclip's own default limit).
+
+    Args:
+        attachment_id: UUID of the attachment to copy (see list_attachments).
+        target_issue_id: Issue UUID or identifier (e.g. "LIS-1296") to copy it to. May be in
+                         any company the configured key can access.
+        comment_id: Optional comment UUID on the target issue to attach the copy to.
+
+    Returns the new attachment's `id`, `filename`, `contentType`, `byteSize` and `sha256`,
+    plus `issueIdentifier` and `sourceAttachmentId`.
+    """
+    source_id, target, comment = attachment_id.strip(), target_issue_id.strip(), comment_id.strip()
+    if not core.is_uuid(source_id):
+        raise fail("attachment_id must be an attachment UUID.")
+    if not (core.is_uuid(target) or _ISSUE_IDENTIFIER_RE.match(target)):
+        raise fail("target_issue_id must be an issue UUID or an identifier such as 'LIS-1296'.")
+    if comment and not core.is_uuid(comment):
+        raise fail("comment_id must be a comment UUID.")
+
+    issue = await get(f"/issues/{target}")
+    if not isinstance(issue, dict) or not issue.get("id") or not issue.get("companyId"):
+        raise fail(f"Could not find issue '{target}'.")
+
+    limit = max_attachment_bytes()
+    data, stored_name, stored_type = await download_attachment(source_id, limit)
+    if not data:
+        raise fail("The file is empty.")
+    name = clean_filename(stored_name or "attachment")
+    content_type = stored_type
+    if stored_type in _GENERIC_TYPES:
+        guessed = guess_content_type(name)
+        # HTML, SVG and the like stay generic, so a copy never turns them into active content
+        content_type = guessed if guessed in ALLOWED_CONTENT_TYPES else "application/octet-stream"
+
+    result = await core.upload(
+        f"/companies/{issue['companyId']}/issues/{issue['id']}/attachments",
+        filename=name,
+        content=data,
+        content_type=content_type,
+        fields={"issueCommentId": comment} if comment else None,
+    )
+    new_id = str(result.get("id") or "") if isinstance(result, dict) else ""
+    if not core.is_uuid(new_id):
+        raise fail("Paperclip accepted the upload but returned no attachment id; check the issue.")
+
+    label = issue.get("identifier") or target
+    try:
+        copied, _, _ = await download_attachment(new_id, limit)
+    except PaperclipError as exc:
+        raise fail(
+            f"The file was uploaded to {label} as attachment {new_id}, but the copy could not be "
+            f"verified. Do not copy it again before checking. ({exc})"
+        ) from exc
+    digest = hashlib.sha256(data).hexdigest()
+    if hashlib.sha256(copied).hexdigest() != digest:
+        raise fail(
+            f"SHA-256 mismatch: attachment {new_id} on {label} differs from the original "
+            f"{source_id}. The bad copy is still there; remove it in Paperclip."
+        )
+    return {
+        "id": new_id,
+        "filename": result.get("originalFilename") or name,
+        "contentType": result.get("contentType") or content_type,
+        "byteSize": len(copied),
+        "sha256": digest,
+        "issueIdentifier": issue.get("identifier"),
+        "sourceAttachmentId": source_id,
+    }
 
 
 @mcp.tool(tags={"issues"})
